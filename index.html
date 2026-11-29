@@ -555,7 +555,7 @@
           <button id="mulaiUjianBtn" class="btn btn-primary" onclick="mulaiUjian()">Mulai Ujian Sekarang</button>
         </div>
       </div>
-      <div class="version-footer">version 0.7.6</div>
+      <div class="version-footer">version 0.7.7</div>
     </div>
 
     <!-- ==================== HALAMAN PENGERJAAN SOAL ==================== -->
@@ -963,7 +963,7 @@
       });
       alert(terkonfirmasi
         ? `Daftar nama ${kelas} (${list.length} siswa) tersimpan di server dan tampil di perangkat siswa.`
-        : `Daftar nama ${kelas} tersimpan di perangkat ini, tetapi BELUM terkonfirmasi server. Cek endpoint lalu klik "Kirim Antrean Gagal" agar terkirim.`);
+        : `Daftar nama ${kelas} tersimpan di perangkat ini, tetapi BELUM terkonfirmasi server. ${galatServerTerakhir ? "Alasan dari server: " + galatServerTerakhir : 'Cek endpoint lalu klik "Kirim Antrean Gagal" agar terkirim.'}`);
     }
 
     function simpanKritikSaran(teks, sumber = "Beranda") {
@@ -1037,12 +1037,7 @@
       `).join("");
     }
 
-    function hapusSemuaKritik() {
-      if (!isAdminAuthenticated()) return;
-      if (!confirm("Hapus cache kritik dan saran yang tersimpan di HP ini? Data pada Spreadsheet/server tidak ikut terhapus.")) return;
-      localStorage.removeItem(STORAGE_KEY_KRITIK);
-      renderDaftarKritik();
-    }
+
 
     let sedangMemulaiUjian = false;
     let pendingStartPacket = null;
@@ -1443,7 +1438,7 @@
           school: "SD Negeri 37 Kendari",
           sentAt: new Date().toISOString(),
           adminToken: sessionAdminToken,
-          data: { nonce }
+          data: { nonce, rekapOffset: 0, rekapLimit: 300 }
         }, "adminDataResult", nonce);
         if (!result || result.ok !== true || !Array.isArray(result.rekap) || !Array.isArray(result.kritik)) {
           throw new Error(result && result.error ? result.error : "Respons data admin tidak valid.");
@@ -1455,7 +1450,11 @@
         renderDaftarKritik();
         renderSesiAktifAdmin();
         const info = document.getElementById("adminDataSyncInfo");
-        if (info) info.textContent = `Data server diperbarui. ${rekapPusatCache.length} nilai, ${sesiAktifPusatCache.length} sesi aktif, dan ${kritikPusatCache.length} kritik/saran.`;
+        const totalRekap = Number.isFinite(Number(result.rekapTotal)) ? Number(result.rekapTotal) : rekapPusatCache.length;
+        const ketNilai = totalRekap > rekapPusatCache.length
+          ? `${rekapPusatCache.length} nilai terbaru dari ${totalRekap} (unduhan CSV memuat semua)`
+          : `${totalRekap} nilai`;
+        if (info) info.textContent = `Data server diperbarui. ${ketNilai}, ${sesiAktifPusatCache.length} sesi aktif, dan ${kritikPusatCache.length} kritik/saran terbaru.`;
         return true;
       } catch (e) {
         const info = document.getElementById("adminDataSyncInfo");
@@ -1641,7 +1640,11 @@
       simpanAntreanPusat(current.filter((entry) => entry.deliveryId !== deliveryId));
     }
 
+    // Alasan penolakan terakhir dari server (kosong bila tidak ada). Dibaca pemanggil setelah await.
+    let galatServerTerakhir = "";
+
     async function kirimSatuPayloadDanKonfirmasi(packet) {
+      galatServerTerakhir = "";
       const endpoint = ambilEndpointPusat();
       if (!endpoint) return false;
       try {
@@ -1657,6 +1660,18 @@
           hapusDariAntreanPusat(packet.deliveryId);
           return true;
         }
+        // Tidak diterima: tanyakan alasannya. Galat permanen (validasi) dibuang dari antrean agar tidak diulang selamanya.
+        try {
+          const info = await panggilPusatJsonp({ action: "deliveryResult", id: packet.deliveryId }, 8000);
+          const r = info && info.ok && info.found ? info.result : null;
+          if (r && r.ok === false) {
+            galatServerTerakhir = String(r.error || "");
+            if (r.permanent) {
+              hapusDariAntreanPusat(packet.deliveryId);
+              perbaruiInfoPusatAdmin();
+            }
+          }
+        } catch (e2) {}
       } catch (e) {
         // Data tetap berada di antrean sampai server memberi tanda terima.
       }
@@ -1720,7 +1735,7 @@
           if (state.submitting && state.pendingSubmission && original.deliveryId === state.pendingSubmission.deliveryId) continue;
           const item = { ...original };
           // Token admin dapat kedaluwarsa; gunakan sesi admin aktif saat mengirim ulang.
-          if ((item.type === "lock_status" || item.type === "roster_save" || item.type === "package_sync" || item.type === "package_upsert") && sessionAdminAuthenticated && sessionAdminToken) {
+          if ((item.type === "lock_status" || item.type === "roster_save" || item.type === "package_sync" || item.type === "package_merge" || item.type === "package_upsert") && sessionAdminAuthenticated && sessionAdminToken) {
             item.adminToken = sessionAdminToken;
           }
           await kirimSatuPayloadDanKonfirmasi(item);
@@ -2136,7 +2151,7 @@
 
     // ==================== PANEL GURU ====================
 
-    const _TEACHER_TPL_B64 = "CiAgICAgIDxkaXYgY2xhc3M9ImhlYWRlciI+CiAgICAgICAgPGRpdiBjbGFzcz0iYnJhbmQiPlBhbmVsIEd1cnU8L2Rpdj4KICAgICAgICA8YnV0dG9uIGNsYXNzPSJidG4gYnRuLW91dGxpbmUgYnRuLXNtIiBvbmNsaWNrPSJrZWx1YXJQYW5lbEd1cnUoKSI+VHV0dXAgUGFuZWw8L2J1dHRvbj4KICAgICAgPC9kaXY+CgogICAgICA8ZGl2IGNsYXNzPSJjYXJkIj4KICAgICAgICA8aDM+UGVueWltcGFuYW4gVGVycHVzYXQgSGFzaWwgVWppYW4gKEtodXN1cyBBZG1pbik8L2gzPgogICAgICAgIDxwPktpcmltIG90b21hdGlzIHJla2FwIG5pbGFpIGRhbiBrcml0aWsgc2FyYW4gc2VsdXJ1aCBzaXN3YSBrZSBzYXR1IGVuZHBvaW50IHRlcnB1c2F0IChtaXNhbG55YSBHb29nbGUgQXBwcyBTY3JpcHQgV2ViIEFwcCkuIFNpc3dhIHRpZGFrIGRhcGF0IG1lbGloYXQgcmVrYXAgbWVsYWx1aSB0YW1waWxhbiBoYWxhbWFuLCB0ZXRhcGkgZW5kcG9pbnQgaGFydXMgZGlhbWFua2FuIGRpIGJhY2tlbmQuIEtvc29uZ2thbiBVUkwgbGFsdSBzaW1wYW4gdW50dWsgbWVub25ha3RpZmthbiBwZW5naXJpbWFuIHRlcnB1c2F0LjwvcD4KICAgICAgICA8ZGl2IGNsYXNzPSJmb3JtLWdyb3VwIj4KICAgICAgICAgIDxsYWJlbCBmb3I9ImNlbnRyYWxFbmRwb2ludElucHV0Ij5VUkwgRW5kcG9pbnQgUGVueWltcGFuYW4gVGVycHVzYXQgKEFwcHMgU2NyaXB0IC8gV2ViaG9vayk8L2xhYmVsPgogICAgICAgICAgPGlucHV0IHR5cGU9InVybCIgaWQ9ImNlbnRyYWxFbmRwb2ludElucHV0IiBwbGFjZWhvbGRlcj0iaHR0cHM6Ly9zY3JpcHQuZ29vZ2xlLmNvbS9tYWNyb3Mvcy8uLi4vZXhlYyIgYXV0b2NvbXBsZXRlPSJvZmYiIC8+CiAgICAgICAgPC9kaXY+CiAgICAgICAgPGRpdiBjbGFzcz0icm93LTIiIHN0eWxlPSJtYXJnaW4tYm90dG9tOjEwcHg7Ij4KICAgICAgICAgIDxidXR0b24gdHlwZT0iYnV0dG9uIiBjbGFzcz0iYnRuIGJ0bi1wcmltYXJ5IiBvbmNsaWNrPSJzaW1wYW5Lb25maWd1cmFzaVB1c2F0KCkiPlNpbXBhbiBFbmRwb2ludDwvYnV0dG9uPgogICAgICAgICAgPGJ1dHRvbiB0eXBlPSJidXR0b24iIGNsYXNzPSJidG4gYnRuLW91dGxpbmUiIG9uY2xpY2s9ImtpcmltQW50cmVhblRlcnR1bmRhKCkiPktpcmltIEFudHJlYW4gR2FnYWwgKDApPC9idXR0b24+CiAgICAgICAgPC9kaXY+CiAgICAgICAgPGRpdiBpZD0iY2VudHJhbFN0YXR1c0luZm8iIHN0eWxlPSJmb250LXNpemU6MC44MnJlbTsgY29sb3I6dmFyKC0tbXV0ZWQpOyI+PC9kaXY+CiAgICAgIDwvZGl2PgoKICAgICAgPGRpdiBjbGFzcz0iY2FyZCI+CiAgICAgICAgPGgzPkJhbmsgU29hbCBUZXJwcm90ZWtzaSBkaSBTZXJ2ZXI8L2gzPgogICAgICAgIDxwPlBpbGloIGJlcmthcyBKU09OIGJhbmsgc29hbCBiYXdhYW4geWFuZyBkaXNpbXBhbiBwcml2YXQgcGFkYSBwZXJhbmdrYXQgZ3VydS4gS3VuY2kgamF3YWJhbiBkaWtpcmltIGtlIFNwcmVhZHNoZWV0OyBicm93c2VyIHNpc3dhIGhhbnlhIG1lbmVyaW1hIG1ldGFkYXRhIHBha2V0IGRhbiBzb2FsIGFjYWsgdGFucGEga3VuY2kuPC9wPgogICAgICAgIDxkaXYgY2xhc3M9ImZvcm0tZ3JvdXAiPjxsYWJlbCBmb3I9ImJhbmtQYWtldEZpbGUiPkJlcmthcyBKU09OIFBha2V0IFNvYWw8L2xhYmVsPjxpbnB1dCBpZD0iYmFua1Bha2V0RmlsZSIgdHlwZT0iZmlsZSIgYWNjZXB0PSIuanNvbixhcHBsaWNhdGlvbi9qc29uIiAvPjwvZGl2PgogICAgICAgIDxkaXYgY2xhc3M9InJvdy0yIiBzdHlsZT0ibWFyZ2luLWJvdHRvbToxMHB4OyI+PGJ1dHRvbiB0eXBlPSJidXR0b24iIGNsYXNzPSJidG4gYnRuLW91dGxpbmUiIG9uY2xpY2s9ImltcG9yQmFua1NvYWxEYXJpQmVya2FzKCkiPkJhY2EgQmVya2FzIFBha2V0PC9idXR0b24+PGJ1dHRvbiB0eXBlPSJidXR0b24iIGNsYXNzPSJidG4gYnRuLXByaW1hcnkiIG9uY2xpY2s9InNpbmtyb25rYW5TZW11YVBha2V0S2VTZXJ2ZXIodHJ1ZSkiPlNpbmtyb25rYW4gUGFrZXQga2UgU2VydmVyPC9idXR0b24+PC9kaXY+CiAgICAgICAgPGRpdiBpZD0icGFja2FnZVN5bmNTdGF0dXMiIHN0eWxlPSJmb250LXNpemU6MC44MnJlbTsgY29sb3I6dmFyKC0tbXV0ZWQpOyBtYXJnaW4tdG9wOjhweDsiPlBha2V0IHBlcmx1IGRpc2lua3JvbmthbiBzZXRlbGFoIGJhY2tlbmQgdjAuNy42IGRpcGFzYW5nLjwvZGl2PgogICAgICA8L2Rpdj4KCiAgICAgIDxkaXYgY2xhc3M9ImNhcmQiPgogICAgICAgIDxoMz5TZXNpIFVqaWFuIEFrdGlmIChSZXNldCBqaWthIEhQIE1hdGkgLyBLZWx1YXIpPC9oMz4KICAgICAgICA8cD5EYWZ0YXIgc2lzd2EgeWFuZyBzZWRhbmcgbWVuZ2VyamFrYW4gdWppYW4uIEd1bmFrYW4gdG9tYm9sIDxzdHJvbmc+UmVzZXQgU2VzaTwvc3Ryb25nPiBqaWthIEhQIHNpc3dhIG1hdGksIGhhbGFtYW4gdGVyLXJlZnJlc2gsIGF0YXUgdGVya3VuY2kgInNlc2kgYWt0aWYgZGkgcGVyYW5na2F0IGxhaW4iIGFnYXIgc2lzd2EgYmlzYSBtZW11bGFpIGtlbWJhbGkgZGVuZ2FuIHNvYWwgYmFydS48L3A+CiAgICAgICAgPGRpdiBzdHlsZT0ibWFyZ2luLWJvdHRvbToxMHB4OyI+CiAgICAgICAgICA8YnV0dG9uIHR5cGU9ImJ1dHRvbiIgY2xhc3M9ImJ0biBidG4tb3V0bGluZSBidG4tc20iIG9uY2xpY2s9Im11YXREYXRhQWRtaW5EYXJpUHVzYXQoZmFsc2UpIj5TZWdhcmthbiBTZXNpIEFrdGlmPC9idXR0b24+CiAgICAgICAgPC9kaXY+CiAgICAgICAgPGRpdiBpZD0iZGFmdGFyU2VzaUFrdGlmQ29udGFpbmVyIiBzdHlsZT0iZm9udC1zaXplOjAuODZyZW07Ij4KICAgICAgICAgIDxwIHN0eWxlPSJtYXJnaW46MDsiPk1lbXVhdCBkYWZ0YXIgc2VzaSBha3RpZi4uLjwvcD4KICAgICAgICA8L2Rpdj4KICAgICAgPC9kaXY+CgogICAgICA8ZGl2IGNsYXNzPSJjYXJkIj4KICAgICAgICA8aDM+UmVrYXAgTmlsYWkgUGVzZXJ0YSAoRGF0YSBTZXJ2ZXIpPC9oMz4KICAgICAgICA8cD5EYXRhIGRpYW1iaWwgZGFyaSBTcHJlYWRzaGVldC9zZXJ2ZXIgYWdhciBoYXNpbCB1amlhbiBkYXJpIEhQIHNpc3dhIGxhaW4ganVnYSB0YW1waWwgZGkgcGFuZWwgYWRtaW4uIEppa2Egc2VydmVyIHRpZGFrIHRlcnNlZGlhLCBhcGxpa2FzaSBtZW5hbXBpbGthbiBjYWNoZSBsb2thbC48L3A+CiAgICAgICAgPGRpdiBjbGFzcz0icm93LTIiIHN0eWxlPSJtYXJnaW4tYm90dG9tOjEwcHg7Ij4KICAgICAgICAgIDxidXR0b24gY2xhc3M9ImJ0biBidG4tcHJpbWFyeSIgb25jbGljaz0idW5kdWhDU1YoKSI+VW5kdWggUmVrYXAgKC5DU1YpPC9idXR0b24+CiAgICAgICAgICA8YnV0dG9uIGNsYXNzPSJidG4gYnRuLW91dGxpbmUiIG9uY2xpY2s9Im11YXREYXRhQWRtaW5EYXJpUHVzYXQoZmFsc2UpIj5TZWdhcmthbiBEYXRhIFNlcnZlcjwvYnV0dG9uPgogICAgICAgIDwvZGl2PgogICAgICAgIDxkaXYgaWQ9ImFkbWluRGF0YVN5bmNJbmZvIiBzdHlsZT0iZm9udC1zaXplOjAuODJyZW07Y29sb3I6dmFyKC0tbXV0ZWQpO21hcmdpbi1ib3R0b206MTBweDsiPkRhdGEgc2VydmVyIGJlbHVtIGRpbXVhdC48L2Rpdj4KCiAgICAgICAgPGRpdiBjbGFzcz0idGFibGUtd3JhcCI+CiAgICAgICAgICA8dGFibGU+CiAgICAgICAgICAgIDx0aGVhZD4KICAgICAgICAgICAgICA8dHI+CiAgICAgICAgICAgICAgICA8dGg+V2FrdHU8L3RoPgogICAgICAgICAgICAgICAgPHRoPk5hbWE8L3RoPgogICAgICAgICAgICAgICAgPHRoPktlbGFzPC90aD4KICAgICAgICAgICAgICAgIDx0aD5QYWtldDwvdGg+CiAgICAgICAgICAgICAgICA8dGg+QmVuYXI8L3RoPgogICAgICAgICAgICAgICAgPHRoPk5pbGFpPC90aD4KICAgICAgICAgICAgICAgIDx0aD5MYW5nZ2FyPC90aD4KICAgICAgICAgICAgICA8L3RyPgogICAgICAgICAgICA8L3RoZWFkPgogICAgICAgICAgICA8dGJvZHkgaWQ9InJla2FwVGFibGVCb2R5Ij48L3Rib2R5PgogICAgICAgICAgPC90YWJsZT4KICAgICAgICA8L2Rpdj4KICAgICAgPC9kaXY+CgogICAgICA8ZGl2IGNsYXNzPSJjYXJkIj4KICAgICAgICA8aDM+S29udHJvbCBLdW5jaSBIYWxhbWFuICZhbXA7IEt1bmNpIFNvYWw8L2gzPgogICAgICAgIDxwPkt1bmNpIHRhbXBpbGFuIGF3YWwgYWdhciBzaXN3YSBiZWx1bSBiaXNhIG1lbmdlcmpha2FuIHNlYmVsdW0gd2FrdHUgZGltdWxhaSwgYXRhdSBrdW5jaSBwYWtldCBzb2FsIHRlcnRlbnR1IGFnYXIgc2lzd2EgdGlkYWsgc2FsYWggbWVtYnVrYSBzb2FsLjwvcD4KCiAgICAgICAgPGRpdiBjbGFzcz0icGFrZXQtbG9jay1yb3ciPgogICAgICAgICAgPGRpdj4KICAgICAgICAgICAgPHN0cm9uZz5LdW5jaSBUYW1waWxhbiBBd2FsIFVqaWFuPC9zdHJvbmc+PGJyLz4KICAgICAgICAgICAgPHNwYW4gaWQ9InN0YXR1c0t1bmNpSGFsYW1hblRleHQiIHN0eWxlPSJmb250LXNpemU6MC44cmVtOyBjb2xvcjp2YXIoLS1tdXRlZCk7Ij5TdGF0dXM6IFRlcmJ1a2E8L3NwYW4+CiAgICAgICAgICA8L2Rpdj4KICAgICAgICAgIDxidXR0b24gaWQ9InRvZ2dsZUt1bmNpSGFsYW1hbkJ0biIgY2xhc3M9ImJ0biBidG4tZGFuZ2VyIGJ0bi1zbSIgb25jbGljaz0idG9nZ2xlS3VuY2lIYWxhbWFuKCkiPkt1bmNpIEhhbGFtYW48L2J1dHRvbj4KICAgICAgICA8L2Rpdj4KCiAgICAgICAgPGRpdiBzdHlsZT0ibWFyZ2luLXRvcDoxMnB4OyI+CiAgICAgICAgICA8c3Ryb25nIHN0eWxlPSJmb250LXNpemU6MC44OHJlbTsgZGlzcGxheTpibG9jazsgbWFyZ2luLWJvdHRvbTo2cHg7Ij5LdW5jaSAvIEJ1a2EgUGFrZXQgU29hbDo8L3N0cm9uZz4KICAgICAgICAgIDxkaXYgaWQ9ImRhZnRhckt1bmNpUGFrZXQiPjwvZGl2PgogICAgICAgIDwvZGl2PgogICAgICA8L2Rpdj4KCiAgICAgIDxkaXYgY2xhc3M9ImNhcmQiPgogICAgICAgIDxoMz5Lcml0aWsgZGFuIFNhcmFuIE1hc3VrPC9oMz4KICAgICAgICA8ZGl2IGNsYXNzPSJyb3ctMiIgc3R5bGU9Im1hcmdpbi1ib3R0b206MTBweDsiPgogICAgICAgICAgPGJ1dHRvbiBjbGFzcz0iYnRuIGJ0bi1vdXRsaW5lIGJ0bi1zbSIgb25jbGljaz0ibXVhdERhdGFBZG1pbkRhcmlQdXNhdChmYWxzZSkiPlNlZ2Fya2FuPC9idXR0b24+CiAgICAgICAgICAKICAgICAgICA8L2Rpdj4KICAgICAgICA8ZGl2IGlkPSJkYWZ0YXJLcml0aWtDb250YWluZXIiIHN0eWxlPSJmb250LXNpemU6MC44NnJlbTsiPjwvZGl2PgogICAgICA8L2Rpdj4KCiAgICAgIDxkaXYgY2xhc3M9ImNhcmQiPgogICAgICAgIDxoMz5LZWxvbGEgRGFmdGFyIE5hbWEgU2lzd2E8L2gzPgogICAgICAgIDxwPlBpbGloIGtlbGFzIGxhbHUgbWFzdWtrYW4gc2F0dSBuYW1hIHNpc3dhIHBlciBiYXJpcy4gRGFmdGFyIGRpc2ltcGFuIGRpIFNwcmVhZHNoZWV0IGRhbiBoYW55YSBkYXBhdCBkaWJhY2EgbWVsYWx1aSBzZXNpIGFkbWluLiBTaXN3YSBtZW5nZXRpayBuYW1hbnlhIHNlbmRpcmk7IHNlcnZlciBha2FuIG1lbXZhbGlkYXNpIGtlYW5nZ290YWFuIGtlbGFzLjwvcD4KICAgICAgICA8ZGl2IGNsYXNzPSJmb3JtLWdyb3VwIj4KICAgICAgICAgIDxsYWJlbCBmb3I9ImFkbWluS2VsYXNOYW1hU2VsZWN0Ij5QaWxpaCBLZWxhczwvbGFiZWw+CiAgICAgICAgICA8c2VsZWN0IGlkPSJhZG1pbktlbGFzTmFtYVNlbGVjdCIgb25jaGFuZ2U9Im11YXRUZXh0YXJlYU5hbWFBZG1pbigpIj4KICAgICAgICAgICAgPG9wdGlvbiB2YWx1ZT0iS2VsYXMgSVYgQSI+S2VsYXMgSVYgQTwvb3B0aW9uPgogICAgICAgICAgICA8b3B0aW9uIHZhbHVlPSJLZWxhcyBJViBCIj5LZWxhcyBJViBCPC9vcHRpb24+CiAgICAgICAgICAgIDxvcHRpb24gdmFsdWU9IktlbGFzIElWIEMiPktlbGFzIElWIEM8L29wdGlvbj4KICAgICAgICAgICAgPG9wdGlvbiB2YWx1ZT0iS2VsYXMgSVYgRCI+S2VsYXMgSVYgRDwvb3B0aW9uPgogICAgICAgICAgPC9zZWxlY3Q+CiAgICAgICAgPC9kaXY+CiAgICAgICAgPGRpdiBjbGFzcz0iZm9ybS1ncm91cCI+CiAgICAgICAgICA8dGV4dGFyZWEgaWQ9ImRhZnRhck5hbWFJbnB1dCIgcm93cz0iNSIgcGxhY2Vob2xkZXI9IlNhdHUgbmFtYSBzaXN3YSBwZXIgYmFyaXMuLi4iPjwvdGV4dGFyZWE+CiAgICAgICAgPC9kaXY+CiAgICAgICAgPGJ1dHRvbiBjbGFzcz0iYnRuIGJ0bi1wcmltYXJ5IiBvbmNsaWNrPSJzaW1wYW5EYWZ0YXJOYW1hKCkiPlNpbXBhbiBEYWZ0YXIgTmFtYTwvYnV0dG9uPgogICAgICA8L2Rpdj4KCiAgICAgIDxkaXYgY2xhc3M9ImNhcmQiPgogICAgICAgIDxoMz5UYW1iYWggUGFrZXQgU29hbCBCYXJ1IChGb3JtYXQgSlNPTik8L2gzPgogICAgICAgIDxwPlRlbXBlbGthbiBKU09OIGRlbmdhbiBmb3JtYXQ6IDxjb2RlPnsianVkdWwiOiIuLi4iLCJkdXJhc2lNZW5pdCI6MTAsInNvYWwiOlt7InEiOiIuLi4iLCJvcHNpIjpbIkEiLCJCIiwiQyIsIkQiXSwiamF3YWJhbiI6MH1dfTwvY29kZT4gKGluZGVrcyA8Y29kZT5qYXdhYmFuPC9jb2RlPiBtdWxhaSBkYXJpIDApLjwvcD4KICAgICAgICA8ZGl2IGNsYXNzPSJmb3JtLWdyb3VwIj4KICAgICAgICAgIDx0ZXh0YXJlYSBpZD0ianNvblBha2V0SW5wdXQiIHJvd3M9IjYiIHBsYWNlaG9sZGVyPSJ7JnF1b3Q7anVkdWwmcXVvdDs6JnF1b3Q7TGF0aWhhbiBJUEEmcXVvdDssJnF1b3Q7ZHVyYXNpTWVuaXQmcXVvdDs6MTAsJnF1b3Q7c29hbCZxdW90OzpbeyZxdW90O3EmcXVvdDs6JnF1b3Q7UGxhbmV0IHRlcmRla2F0IG1hdGFoYXJpPyZxdW90OywmcXVvdDtvcHNpJnF1b3Q7OlsmcXVvdDtNZXJrdXJpdXMmcXVvdDssJnF1b3Q7VmVudXMmcXVvdDssJnF1b3Q7QnVtaSZxdW90OywmcXVvdDtNYXJzJnF1b3Q7XSwmcXVvdDtqYXdhYmFuJnF1b3Q7OjB9XX0iPjwvdGV4dGFyZWE+CiAgICAgICAgPC9kaXY+CiAgICAgICAgPGJ1dHRvbiBjbGFzcz0iYnRuIGJ0bi1wcmltYXJ5IiBvbmNsaWNrPSJzaW1wYW5QYWtldEJhcnUoKSI+U2ltcGFuIFBha2V0IFNvYWw8L2J1dHRvbj4KICAgICAgPC9kaXY+";
+    const _TEACHER_TPL_B64 = "CiAgICAgIDxkaXYgY2xhc3M9ImhlYWRlciI+CiAgICAgICAgPGRpdiBjbGFzcz0iYnJhbmQiPlBhbmVsIEd1cnU8L2Rpdj4KICAgICAgICA8YnV0dG9uIGNsYXNzPSJidG4gYnRuLW91dGxpbmUgYnRuLXNtIiBvbmNsaWNrPSJrZWx1YXJQYW5lbEd1cnUoKSI+VHV0dXAgUGFuZWw8L2J1dHRvbj4KICAgICAgPC9kaXY+CgogICAgICA8ZGl2IGNsYXNzPSJjYXJkIj4KICAgICAgICA8aDM+UGVueWltcGFuYW4gVGVycHVzYXQgSGFzaWwgVWppYW4gKEtodXN1cyBBZG1pbik8L2gzPgogICAgICAgIDxwPktpcmltIG90b21hdGlzIHJla2FwIG5pbGFpIGRhbiBrcml0aWsgc2FyYW4gc2VsdXJ1aCBzaXN3YSBrZSBzYXR1IGVuZHBvaW50IHRlcnB1c2F0IChtaXNhbG55YSBHb29nbGUgQXBwcyBTY3JpcHQgV2ViIEFwcCkuIFNpc3dhIHRpZGFrIGRhcGF0IG1lbGloYXQgcmVrYXAgbWVsYWx1aSB0YW1waWxhbiBoYWxhbWFuLCB0ZXRhcGkgZW5kcG9pbnQgaGFydXMgZGlhbWFua2FuIGRpIGJhY2tlbmQuIEtvc29uZ2thbiBVUkwgbGFsdSBzaW1wYW4gdW50dWsgbWVub25ha3RpZmthbiBwZW5naXJpbWFuIHRlcnB1c2F0LjwvcD4KICAgICAgICA8ZGl2IGNsYXNzPSJmb3JtLWdyb3VwIj4KICAgICAgICAgIDxsYWJlbCBmb3I9ImNlbnRyYWxFbmRwb2ludElucHV0Ij5VUkwgRW5kcG9pbnQgUGVueWltcGFuYW4gVGVycHVzYXQgKEFwcHMgU2NyaXB0IC8gV2ViaG9vayk8L2xhYmVsPgogICAgICAgICAgPGlucHV0IHR5cGU9InVybCIgaWQ9ImNlbnRyYWxFbmRwb2ludElucHV0IiBwbGFjZWhvbGRlcj0iaHR0cHM6Ly9zY3JpcHQuZ29vZ2xlLmNvbS9tYWNyb3Mvcy8uLi4vZXhlYyIgYXV0b2NvbXBsZXRlPSJvZmYiIC8+CiAgICAgICAgPC9kaXY+CiAgICAgICAgPGRpdiBjbGFzcz0icm93LTIiIHN0eWxlPSJtYXJnaW4tYm90dG9tOjEwcHg7Ij4KICAgICAgICAgIDxidXR0b24gdHlwZT0iYnV0dG9uIiBjbGFzcz0iYnRuIGJ0bi1wcmltYXJ5IiBvbmNsaWNrPSJzaW1wYW5Lb25maWd1cmFzaVB1c2F0KCkiPlNpbXBhbiBFbmRwb2ludDwvYnV0dG9uPgogICAgICAgICAgPGJ1dHRvbiB0eXBlPSJidXR0b24iIGNsYXNzPSJidG4gYnRuLW91dGxpbmUiIG9uY2xpY2s9ImtpcmltQW50cmVhblRlcnR1bmRhKCkiPktpcmltIEFudHJlYW4gR2FnYWwgKDApPC9idXR0b24+CiAgICAgICAgPC9kaXY+CiAgICAgICAgPGRpdiBpZD0iY2VudHJhbFN0YXR1c0luZm8iIHN0eWxlPSJmb250LXNpemU6MC44MnJlbTsgY29sb3I6dmFyKC0tbXV0ZWQpOyI+PC9kaXY+CiAgICAgIDwvZGl2PgoKICAgICAgPGRpdiBjbGFzcz0iY2FyZCI+CiAgICAgICAgPGgzPkJhbmsgU29hbCBUZXJwcm90ZWtzaSBkaSBTZXJ2ZXI8L2gzPgogICAgICAgIDxwPlBpbGloIGJlcmthcyBKU09OIGJhbmsgc29hbCBiYXdhYW4geWFuZyBkaXNpbXBhbiBwcml2YXQgcGFkYSBwZXJhbmdrYXQgZ3VydS4gS3VuY2kgamF3YWJhbiBkaWtpcmltIGtlIFNwcmVhZHNoZWV0OyBicm93c2VyIHNpc3dhIGhhbnlhIG1lbmVyaW1hIG1ldGFkYXRhIHBha2V0IGRhbiBzb2FsIGFjYWsgdGFucGEga3VuY2kuIDxzdHJvbmc+U2lua3Jvbmthbjwvc3Ryb25nPiBtZW5hbWJhaC9tZW1wZXJiYXJ1aSBwYWtldCB0YW5wYSBtZW5naGFwdXMgcGFrZXQgbGFpbiBkaSBzZXJ2ZXI7IGd1bmFrYW4gPHN0cm9uZz5HYW50aSBTZW11YTwvc3Ryb25nPiBoYW55YSBiaWxhIGluZ2luIG1lbWJlcnNpaGthbiBwYWtldCB5YW5nIHRpZGFrIGFkYSBkaSBiZXJrYXMuPC9wPgogICAgICAgIDxkaXYgY2xhc3M9ImZvcm0tZ3JvdXAiPjxsYWJlbCBmb3I9ImJhbmtQYWtldEZpbGUiPkJlcmthcyBKU09OIFBha2V0IFNvYWw8L2xhYmVsPjxpbnB1dCBpZD0iYmFua1Bha2V0RmlsZSIgdHlwZT0iZmlsZSIgYWNjZXB0PSIuanNvbixhcHBsaWNhdGlvbi9qc29uIiAvPjwvZGl2PgogICAgICAgIDxkaXYgY2xhc3M9InJvdy0yIiBzdHlsZT0ibWFyZ2luLWJvdHRvbToxMHB4OyI+PGJ1dHRvbiB0eXBlPSJidXR0b24iIGNsYXNzPSJidG4gYnRuLW91dGxpbmUiIG9uY2xpY2s9ImltcG9yQmFua1NvYWxEYXJpQmVya2FzKCkiPkJhY2EgQmVya2FzIFBha2V0PC9idXR0b24+PGJ1dHRvbiB0eXBlPSJidXR0b24iIGNsYXNzPSJidG4gYnRuLXByaW1hcnkiIG9uY2xpY2s9InNpbmtyb25rYW5TZW11YVBha2V0S2VTZXJ2ZXIodHJ1ZSkiPlNpbmtyb25rYW4gUGFrZXQga2UgU2VydmVyPC9idXR0b24+PC9kaXY+CiAgICAgICAgPGRpdiBzdHlsZT0ibWFyZ2luLWJvdHRvbToxMHB4OyI+PGJ1dHRvbiB0eXBlPSJidXR0b24iIGNsYXNzPSJidG4gYnRuLWRhbmdlciBidG4tc20iIG9uY2xpY2s9InNpbmtyb25rYW5TZW11YVBha2V0S2VTZXJ2ZXIodHJ1ZSwgJ3JlcGxhY2UnKSI+R2FudGkgU2VtdWEgUGFrZXQgZGkgU2VydmVyIChoYXB1cyB5YW5nIGxhaW4pPC9idXR0b24+PC9kaXY+CiAgICAgICAgPGRpdiBpZD0icGFja2FnZVN5bmNTdGF0dXMiIHN0eWxlPSJmb250LXNpemU6MC44MnJlbTsgY29sb3I6dmFyKC0tbXV0ZWQpOyBtYXJnaW4tdG9wOjhweDsiPlBha2V0IHBlcmx1IGRpc2lua3JvbmthbiBzZXRlbGFoIGJhY2tlbmQgdjAuNy43IGRpcGFzYW5nLjwvZGl2PgogICAgICA8L2Rpdj4KCiAgICAgIDxkaXYgY2xhc3M9ImNhcmQiPgogICAgICAgIDxoMz5TZXNpIFVqaWFuIEFrdGlmIChSZXNldCBqaWthIEhQIE1hdGkgLyBLZWx1YXIpPC9oMz4KICAgICAgICA8cD5EYWZ0YXIgc2lzd2EgeWFuZyBzZWRhbmcgbWVuZ2VyamFrYW4gdWppYW4uIEd1bmFrYW4gdG9tYm9sIDxzdHJvbmc+UmVzZXQgU2VzaTwvc3Ryb25nPiBqaWthIEhQIHNpc3dhIG1hdGksIGhhbGFtYW4gdGVyLXJlZnJlc2gsIGF0YXUgdGVya3VuY2kgInNlc2kgYWt0aWYgZGkgcGVyYW5na2F0IGxhaW4iIGFnYXIgc2lzd2EgYmlzYSBtZW11bGFpIGtlbWJhbGkgZGVuZ2FuIHNvYWwgYmFydS48L3A+CiAgICAgICAgPGRpdiBzdHlsZT0ibWFyZ2luLWJvdHRvbToxMHB4OyI+CiAgICAgICAgICA8YnV0dG9uIHR5cGU9ImJ1dHRvbiIgY2xhc3M9ImJ0biBidG4tb3V0bGluZSBidG4tc20iIG9uY2xpY2s9Im11YXREYXRhQWRtaW5EYXJpUHVzYXQoZmFsc2UpIj5TZWdhcmthbiBTZXNpIEFrdGlmPC9idXR0b24+CiAgICAgICAgPC9kaXY+CiAgICAgICAgPGRpdiBpZD0iZGFmdGFyU2VzaUFrdGlmQ29udGFpbmVyIiBzdHlsZT0iZm9udC1zaXplOjAuODZyZW07Ij4KICAgICAgICAgIDxwIHN0eWxlPSJtYXJnaW46MDsiPk1lbXVhdCBkYWZ0YXIgc2VzaSBha3RpZi4uLjwvcD4KICAgICAgICA8L2Rpdj4KICAgICAgPC9kaXY+CgogICAgICA8ZGl2IGNsYXNzPSJjYXJkIj4KICAgICAgICA8aDM+UmVrYXAgTmlsYWkgUGVzZXJ0YSAoRGF0YSBTZXJ2ZXIpPC9oMz4KICAgICAgICA8cD5EYXRhIGRpYW1iaWwgZGFyaSBTcHJlYWRzaGVldC9zZXJ2ZXIgYWdhciBoYXNpbCB1amlhbiBkYXJpIEhQIHNpc3dhIGxhaW4ganVnYSB0YW1waWwgZGkgcGFuZWwgYWRtaW4uIEppa2Egc2VydmVyIHRpZGFrIHRlcnNlZGlhLCBhcGxpa2FzaSBtZW5hbXBpbGthbiBjYWNoZSBsb2thbC48L3A+CiAgICAgICAgPGRpdiBjbGFzcz0icm93LTIiIHN0eWxlPSJtYXJnaW4tYm90dG9tOjEwcHg7Ij4KICAgICAgICAgIDxidXR0b24gY2xhc3M9ImJ0biBidG4tcHJpbWFyeSIgb25jbGljaz0idW5kdWhDU1YoKSI+VW5kdWggUmVrYXAgKC5DU1YpPC9idXR0b24+CiAgICAgICAgICA8YnV0dG9uIGNsYXNzPSJidG4gYnRuLW91dGxpbmUiIG9uY2xpY2s9Im11YXREYXRhQWRtaW5EYXJpUHVzYXQoZmFsc2UpIj5TZWdhcmthbiBEYXRhIFNlcnZlcjwvYnV0dG9uPgogICAgICAgIDwvZGl2PgogICAgICAgIDxkaXYgaWQ9ImFkbWluRGF0YVN5bmNJbmZvIiBzdHlsZT0iZm9udC1zaXplOjAuODJyZW07Y29sb3I6dmFyKC0tbXV0ZWQpO21hcmdpbi1ib3R0b206MTBweDsiPkRhdGEgc2VydmVyIGJlbHVtIGRpbXVhdC48L2Rpdj4KCiAgICAgICAgPGRpdiBjbGFzcz0idGFibGUtd3JhcCI+CiAgICAgICAgICA8dGFibGU+CiAgICAgICAgICAgIDx0aGVhZD4KICAgICAgICAgICAgICA8dHI+CiAgICAgICAgICAgICAgICA8dGg+V2FrdHU8L3RoPgogICAgICAgICAgICAgICAgPHRoPk5hbWE8L3RoPgogICAgICAgICAgICAgICAgPHRoPktlbGFzPC90aD4KICAgICAgICAgICAgICAgIDx0aD5QYWtldDwvdGg+CiAgICAgICAgICAgICAgICA8dGg+QmVuYXI8L3RoPgogICAgICAgICAgICAgICAgPHRoPk5pbGFpPC90aD4KICAgICAgICAgICAgICAgIDx0aD5MYW5nZ2FyPC90aD4KICAgICAgICAgICAgICA8L3RyPgogICAgICAgICAgICA8L3RoZWFkPgogICAgICAgICAgICA8dGJvZHkgaWQ9InJla2FwVGFibGVCb2R5Ij48L3Rib2R5PgogICAgICAgICAgPC90YWJsZT4KICAgICAgICA8L2Rpdj4KICAgICAgPC9kaXY+CgogICAgICA8ZGl2IGNsYXNzPSJjYXJkIj4KICAgICAgICA8aDM+S29udHJvbCBLdW5jaSBIYWxhbWFuICZhbXA7IEt1bmNpIFNvYWw8L2gzPgogICAgICAgIDxwPkt1bmNpIHRhbXBpbGFuIGF3YWwgYWdhciBzaXN3YSBiZWx1bSBiaXNhIG1lbmdlcmpha2FuIHNlYmVsdW0gd2FrdHUgZGltdWxhaSwgYXRhdSBrdW5jaSBwYWtldCBzb2FsIHRlcnRlbnR1IGFnYXIgc2lzd2EgdGlkYWsgc2FsYWggbWVtYnVrYSBzb2FsLjwvcD4KCiAgICAgICAgPGRpdiBjbGFzcz0icGFrZXQtbG9jay1yb3ciPgogICAgICAgICAgPGRpdj4KICAgICAgICAgICAgPHN0cm9uZz5LdW5jaSBUYW1waWxhbiBBd2FsIFVqaWFuPC9zdHJvbmc+PGJyLz4KICAgICAgICAgICAgPHNwYW4gaWQ9InN0YXR1c0t1bmNpSGFsYW1hblRleHQiIHN0eWxlPSJmb250LXNpemU6MC44cmVtOyBjb2xvcjp2YXIoLS1tdXRlZCk7Ij5TdGF0dXM6IFRlcmJ1a2E8L3NwYW4+CiAgICAgICAgICA8L2Rpdj4KICAgICAgICAgIDxidXR0b24gaWQ9InRvZ2dsZUt1bmNpSGFsYW1hbkJ0biIgY2xhc3M9ImJ0biBidG4tZGFuZ2VyIGJ0bi1zbSIgb25jbGljaz0idG9nZ2xlS3VuY2lIYWxhbWFuKCkiPkt1bmNpIEhhbGFtYW48L2J1dHRvbj4KICAgICAgICA8L2Rpdj4KCiAgICAgICAgPGRpdiBzdHlsZT0ibWFyZ2luLXRvcDoxMnB4OyI+CiAgICAgICAgICA8c3Ryb25nIHN0eWxlPSJmb250LXNpemU6MC44OHJlbTsgZGlzcGxheTpibG9jazsgbWFyZ2luLWJvdHRvbTo2cHg7Ij5LdW5jaSAvIEJ1a2EgUGFrZXQgU29hbDo8L3N0cm9uZz4KICAgICAgICAgIDxkaXYgaWQ9ImRhZnRhckt1bmNpUGFrZXQiPjwvZGl2PgogICAgICAgIDwvZGl2PgogICAgICA8L2Rpdj4KCiAgICAgIDxkaXYgY2xhc3M9ImNhcmQiPgogICAgICAgIDxoMz5Lcml0aWsgZGFuIFNhcmFuIE1hc3VrPC9oMz4KICAgICAgICA8ZGl2IGNsYXNzPSJyb3ctMiIgc3R5bGU9Im1hcmdpbi1ib3R0b206MTBweDsiPgogICAgICAgICAgPGJ1dHRvbiBjbGFzcz0iYnRuIGJ0bi1vdXRsaW5lIGJ0bi1zbSIgb25jbGljaz0ibXVhdERhdGFBZG1pbkRhcmlQdXNhdChmYWxzZSkiPlNlZ2Fya2FuPC9idXR0b24+CiAgICAgICAgICAKICAgICAgICA8L2Rpdj4KICAgICAgICA8ZGl2IGlkPSJkYWZ0YXJLcml0aWtDb250YWluZXIiIHN0eWxlPSJmb250LXNpemU6MC44NnJlbTsiPjwvZGl2PgogICAgICA8L2Rpdj4KCiAgICAgIDxkaXYgY2xhc3M9ImNhcmQiPgogICAgICAgIDxoMz5LZWxvbGEgRGFmdGFyIE5hbWEgU2lzd2E8L2gzPgogICAgICAgIDxwPlBpbGloIGtlbGFzIGxhbHUgbWFzdWtrYW4gc2F0dSBuYW1hIHNpc3dhIHBlciBiYXJpcy4gRGFmdGFyIGRpc2ltcGFuIGRpIFNwcmVhZHNoZWV0IGRhbiBoYW55YSBkYXBhdCBkaWJhY2EgbWVsYWx1aSBzZXNpIGFkbWluLiBTaXN3YSBtZW5nZXRpayBuYW1hbnlhIHNlbmRpcmk7IHNlcnZlciBha2FuIG1lbXZhbGlkYXNpIGtlYW5nZ290YWFuIGtlbGFzLjwvcD4KICAgICAgICA8ZGl2IGNsYXNzPSJmb3JtLWdyb3VwIj4KICAgICAgICAgIDxsYWJlbCBmb3I9ImFkbWluS2VsYXNOYW1hU2VsZWN0Ij5QaWxpaCBLZWxhczwvbGFiZWw+CiAgICAgICAgICA8c2VsZWN0IGlkPSJhZG1pbktlbGFzTmFtYVNlbGVjdCIgb25jaGFuZ2U9Im11YXRUZXh0YXJlYU5hbWFBZG1pbigpIj4KICAgICAgICAgICAgPG9wdGlvbiB2YWx1ZT0iS2VsYXMgSVYgQSI+S2VsYXMgSVYgQTwvb3B0aW9uPgogICAgICAgICAgICA8b3B0aW9uIHZhbHVlPSJLZWxhcyBJViBCIj5LZWxhcyBJViBCPC9vcHRpb24+CiAgICAgICAgICAgIDxvcHRpb24gdmFsdWU9IktlbGFzIElWIEMiPktlbGFzIElWIEM8L29wdGlvbj4KICAgICAgICAgICAgPG9wdGlvbiB2YWx1ZT0iS2VsYXMgSVYgRCI+S2VsYXMgSVYgRDwvb3B0aW9uPgogICAgICAgICAgPC9zZWxlY3Q+CiAgICAgICAgPC9kaXY+CiAgICAgICAgPGRpdiBjbGFzcz0iZm9ybS1ncm91cCI+CiAgICAgICAgICA8dGV4dGFyZWEgaWQ9ImRhZnRhck5hbWFJbnB1dCIgcm93cz0iNSIgcGxhY2Vob2xkZXI9IlNhdHUgbmFtYSBzaXN3YSBwZXIgYmFyaXMuLi4iPjwvdGV4dGFyZWE+CiAgICAgICAgPC9kaXY+CiAgICAgICAgPGJ1dHRvbiBjbGFzcz0iYnRuIGJ0bi1wcmltYXJ5IiBvbmNsaWNrPSJzaW1wYW5EYWZ0YXJOYW1hKCkiPlNpbXBhbiBEYWZ0YXIgTmFtYTwvYnV0dG9uPgogICAgICA8L2Rpdj4KCiAgICAgIDxkaXYgY2xhc3M9ImNhcmQiPgogICAgICAgIDxoMz5UYW1iYWggUGFrZXQgU29hbCBCYXJ1IChGb3JtYXQgSlNPTik8L2gzPgogICAgICAgIDxwPlRlbXBlbGthbiBKU09OIGRlbmdhbiBmb3JtYXQ6IDxjb2RlPnsianVkdWwiOiIuLi4iLCJkdXJhc2lNZW5pdCI6MTAsInNvYWwiOlt7InEiOiIuLi4iLCJvcHNpIjpbIkEiLCJCIiwiQyIsIkQiXSwiamF3YWJhbiI6MH1dfTwvY29kZT4gKGluZGVrcyA8Y29kZT5qYXdhYmFuPC9jb2RlPiBtdWxhaSBkYXJpIDApLjwvcD4KICAgICAgICA8ZGl2IGNsYXNzPSJmb3JtLWdyb3VwIj4KICAgICAgICAgIDx0ZXh0YXJlYSBpZD0ianNvblBha2V0SW5wdXQiIHJvd3M9IjYiIHBsYWNlaG9sZGVyPSJ7JnF1b3Q7anVkdWwmcXVvdDs6JnF1b3Q7TGF0aWhhbiBJUEEmcXVvdDssJnF1b3Q7ZHVyYXNpTWVuaXQmcXVvdDs6MTAsJnF1b3Q7c29hbCZxdW90OzpbeyZxdW90O3EmcXVvdDs6JnF1b3Q7UGxhbmV0IHRlcmRla2F0IG1hdGFoYXJpPyZxdW90OywmcXVvdDtvcHNpJnF1b3Q7OlsmcXVvdDtNZXJrdXJpdXMmcXVvdDssJnF1b3Q7VmVudXMmcXVvdDssJnF1b3Q7QnVtaSZxdW90OywmcXVvdDtNYXJzJnF1b3Q7XSwmcXVvdDtqYXdhYmFuJnF1b3Q7OjB9XX0iPjwvdGV4dGFyZWE+CiAgICAgICAgPC9kaXY+CiAgICAgICAgPGJ1dHRvbiBjbGFzcz0iYnRuIGJ0bi1wcmltYXJ5IiBvbmNsaWNrPSJzaW1wYW5QYWtldEJhcnUoKSI+U2ltcGFuIFBha2V0IFNvYWw8L2J1dHRvbj4KICAgICAgPC9kaXY+";
     function isAdminAuthenticated() {
       return sessionAdminAuthenticated === true;
     }
@@ -2272,8 +2287,41 @@
       });
     }
 
-    function unduhCSV() {
-      const rekap = ambilRekap();
+    // Memuat SELURUH rekap dari server per halaman (300 baris), terbaru lebih dulu.
+    async function ambilSemuaRekapDariServer() {
+      const semua = [];
+      let offset = 0;
+      let total = Infinity;
+      while (offset < total) {
+        const nonce = buatIdPengiriman();
+        const res = await kirimPostDanAmbilHasil({
+          type: "admin_data",
+          deliveryId: buatIdPengiriman(),
+          school: "SD Negeri 37 Kendari",
+          sentAt: new Date().toISOString(),
+          adminToken: sessionAdminToken,
+          data: { nonce, rekapOffset: offset, rekapLimit: 300 }
+        }, "adminDataResult", nonce);
+        if (!res || res.ok !== true || !Array.isArray(res.rekap)) {
+          throw new Error(res && res.error ? res.error : "Respons rekap tidak valid.");
+        }
+        total = Number(res.rekapTotal) || 0;
+        if (res.rekap.length === 0) break;
+        semua.push(...res.rekap);
+        offset += res.rekap.length;
+      }
+      return semua;
+    }
+
+    async function unduhCSV() {
+      let rekap = ambilRekap();
+      if (isAdminAuthenticated() && sessionAdminToken && ambilEndpointPusat()) {
+        try {
+          rekap = await ambilSemuaRekapDariServer();
+        } catch (e) {
+          if (!confirm(`Gagal memuat seluruh rekap dari server (${e && e.message ? e.message : "koneksi bermasalah"}). Unduh hanya ${rekap.length} baris yang sedang tampil?`)) return;
+        }
+      }
       if (rekap.length === 0) {
         alert("Tidak ada data rekap untuk diunduh.");
         return;
@@ -2299,13 +2347,7 @@
       setTimeout(() => URL.revokeObjectURL(url), 1000);
     }
 
-    function hapusRekap() {
-      if (!isAdminAuthenticated()) return;
-      if (!confirm("Hapus cache rekap nilai di HP ini? Data pada Spreadsheet/server tidak ikut terhapus.")) return;
-      localStorage.removeItem(STORAGE_KEY_REKAP);
-      renderTabelRekap();
-      renderPilihanNama();
-    }
+
 
     let paketMenungguSinkron = [];
 
@@ -2332,8 +2374,9 @@
       }
     }
 
-    async function sinkronkanSemuaPaketKeServer(tampilkanPesan = true) {
+    async function sinkronkanSemuaPaketKeServer(tampilkanPesan = true, mode = "merge") {
       if (!isAdminAuthenticated()) return false;
+      const ganti = mode === "replace";
       let legacy = [];
       try {
         const raw = JSON.parse(localStorage.getItem(STORAGE_KEY_PAKET) || "[]");
@@ -2343,23 +2386,31 @@
       [...paketMenungguSinkron, ...legacy].forEach((pkg) => { if (pkg && pkg.id) map.set(String(pkg.id), pkg); });
       const packages = [...map.values()];
       if (!packages.length) {
-        if (tampilkanPesan) alert("Pilih berkas JSON paket bawaan terlebih dahulu. Paket yang sudah tersimpan di server tetap tersedia.");
+        if (tampilkanPesan) alert("Pilih berkas JSON paket bawaan terlebih dahulu (tombol Baca Berkas Paket).");
         return false;
       }
+      if (ganti && tampilkanPesan && !confirm(`PERINGATAN: ${packages.length} paket dalam berkas akan MENGGANTI seluruh bank soal di server. Paket lain yang tidak ada di berkas akan TERHAPUS dari server. Lanjutkan?`)) return false;
       const status = document.getElementById("packageSyncStatus");
       if (status) status.textContent = `Mengirim ${packages.length} paket ke server...`;
-      const berhasil = await kirimPayloadKePusat({ type: "package_sync", data: { packages } });
+      const berhasil = await kirimPayloadKePusat({ type: ganti ? "package_sync" : "package_merge", data: { packages } });
+      const alasan = galatServerTerakhir;
       if (status) status.textContent = berhasil
-        ? `Berhasil: ${packages.length} paket tersimpan di bank soal server.`
-        : "Belum terkonfirmasi. Paket tetap berada di antrean pengiriman.";
+        ? (ganti
+          ? `Berhasil: bank soal server diganti dengan ${packages.length} paket.`
+          : `Berhasil: ${packages.length} paket ditambahkan/diperbarui di server. Paket lain tidak diubah.`)
+        : (alasan ? `Ditolak server: ${alasan}` : "Belum terkonfirmasi. Paket tetap berada di antrean pengiriman.");
       if (berhasil) {
         paketMenungguSinkron = [];
         try { localStorage.removeItem(STORAGE_KEY_PAKET); } catch (e) {}
         await muatPaketMetaDariPusat();
       }
       if (tampilkanPesan) alert(berhasil
-        ? `${packages.length} paket soal berhasil disinkronkan. Kunci jawaban kini hanya disimpan di server.`
-        : "Sinkronisasi belum terkonfirmasi. Periksa endpoint dan antrean pengiriman.");
+        ? (ganti
+          ? `Bank soal server diganti dengan ${packages.length} paket. Kunci jawaban kini hanya disimpan di server.`
+          : `${packages.length} paket soal berhasil disimpan/diperbarui. Paket lain di server tidak diubah.`)
+        : (alasan
+          ? `Server menolak paket: ${alasan}`
+          : "Sinkronisasi belum terkonfirmasi. Periksa endpoint dan antrean pengiriman."));
       return berhasil;
     }
 
@@ -2394,13 +2445,16 @@
           durasiMenit: durasi,
           soal
         };
+        if (new Blob([JSON.stringify(pkg)]).size > 22000) throw new Error("Ukuran paket terlalu besar (maksimal sekitar 22 KB). Pecah menjadi beberapa paket.");
         const berhasil = await kirimPayloadKePusat({ type: "package_upsert", data: { package: pkg } });
         if (berhasil) {
           input.value = "";
           await muatPaketMetaDariPusat();
           alert("Paket soal berhasil disimpan di server. Kunci jawaban tidak disimpan di browser siswa.");
         } else {
-          alert("Paket masuk antrean pengiriman, tetapi belum terkonfirmasi. Jangan hapus antrean sebelum server mengonfirmasi.");
+          alert(galatServerTerakhir
+            ? "Server menolak paket: " + galatServerTerakhir
+            : "Paket masuk antrean pengiriman, tetapi belum terkonfirmasi. Jangan hapus antrean sebelum server mengonfirmasi.");
         }
       } catch (err) {
         alert("Gagal menyimpan paket soal: " + (err && err.message ? err.message : "JSON tidak valid."));
