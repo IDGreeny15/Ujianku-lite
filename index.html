@@ -1604,7 +1604,9 @@
       void response;
       const result = await panggilPusatJsonp({ action: "adminLoginResult", nonce });
       if (!result || !result.ok || !result.token) {
-        throw new Error(result && result.error ? result.error : "Kata sandi admin salah atau sesi tidak dapat dibuat.");
+        const err = new Error(result && result.error ? result.error : "Kata sandi admin salah atau sesi tidak dapat dibuat.");
+        err.isAuthFailure = Boolean(result && result.ok === false && /salah|tidak valid|percobaan login/i.test(String(result.error || "")));
+        throw err;
       }
       return result.token;
     }
@@ -1776,12 +1778,14 @@
 
       sedangMengirimAntrean = true;
       try {
+        const adminQueueTypes = ["lock_status", "roster_save", "package_sync", "package_merge", "package_upsert"];
         for (const original of awal) {
           // Jangan menabrak pengiriman yang sedang berjalan dari tombol/alur ujian.
           if (state.submitting && state.pendingSubmission && original.deliveryId === state.pendingSubmission.deliveryId) continue;
           const item = { ...original };
-          // Token admin dapat kedaluwarsa; gunakan sesi admin aktif saat mengirim ulang.
-          if ((item.type === "lock_status" || item.type === "roster_save" || item.type === "package_sync" || item.type === "package_merge" || item.type === "package_upsert") && sessionAdminAuthenticated && sessionAdminToken) {
+          // Item khusus admin hanya dikirim saat sesi admin aktif agar tidak terus ditolak server.
+          if (adminQueueTypes.includes(item.type)) {
+            if (!sessionAdminAuthenticated || !sessionAdminToken) continue;
             item.adminToken = sessionAdminToken;
           }
           await kirimSatuPayloadDanKonfirmasi(item);
@@ -1805,7 +1809,6 @@
       }
       document.body.classList.remove("anti-cheat-active");
       keluarFullscreen();
-      bersihkanRiwayatUjian();
       document.getElementById("examTopbar").classList.add("hidden");
       document.getElementById("examView").classList.add("hidden");
       document.getElementById("resultView").classList.remove("hidden");
@@ -1872,8 +1875,8 @@
       const waktuCatat = String(result.waktu || new Date().toLocaleString("id-ID"));
       const entriRekap = {
         waktu: waktuCatat,
-        nama: String(result.nama || state.student.nama),
-        kelas: String(result.kelas || state.student.kelas),
+        nama: String(result.nama || (state.student && state.student.nama) || ""),
+        kelas: String(result.kelas || (state.student && state.student.kelas) || ""),
         paket: String(result.paket || state.paketJudul),
         benar,
         total,
@@ -1882,6 +1885,7 @@
         detailPelanggaran: String(result.detailPelanggaran || (Array.isArray(state.violationLogs) ? state.violationLogs.join(" ; ") : ""))
       };
       simpanRekapKeStorage(entriRekap);
+      bersihkanRiwayatUjian();
       document.getElementById("submitPendingNotice").classList.add("hidden");
       document.getElementById("retrySubmitBtn").classList.add("hidden");
       document.getElementById("finishReason").textContent = keterangan;
@@ -2006,6 +2010,15 @@
     }
 
     function kembaliKeBeranda() {
+      if (state.submitting) {
+        alert("Hasil ujian sedang dikirim ke server. Harap tunggu sebentar.");
+        return;
+      }
+      if (state.pendingSubmission) {
+        alert("Hasil ujian belum terkonfirmasi server. Tekan 'Kirim Ulang Hasil Ujian' terlebih dahulu agar nilai Anda tercatat.");
+        return;
+      }
+      bersihkanRiwayatUjian();
       state.student = null;
       state.lastResultText = "";
       pendingStartPacket = null;
@@ -2276,11 +2289,15 @@
         try { sessionStorage.setItem(ADMIN_SESSION_STORAGE_KEY, token); } catch (e) {}
         try { localStorage.removeItem(ADMIN_LOGIN_LIMIT_KEY); } catch (e) {}
       } catch (e) {
-        const attempt = catatPercobaanAdminGagal();
-        const sisa = Math.max(0, ADMIN_MAX_ATTEMPTS - attempt.attempts);
-        alert(attempt.lockedUntil
-          ? "Terlalu banyak percobaan gagal. Akses admin di browser ini dikunci selama 15 menit."
-          : `${e.message || "Autentikasi admin gagal."} Sisa percobaan lokal: ${sisa}.`);
+        if (e && e.isAuthFailure) {
+          const attempt = catatPercobaanAdminGagal();
+          const sisa = Math.max(0, ADMIN_MAX_ATTEMPTS - attempt.attempts);
+          alert(attempt.lockedUntil
+            ? "Terlalu banyak percobaan gagal. Akses admin di browser ini dikunci selama 15 menit."
+            : `${e.message || "Autentikasi admin gagal."} Sisa percobaan lokal: ${sisa}.`);
+        } else {
+          alert(`Gagal menghubungi server: ${e && e.message ? e.message : "Periksa koneksi internet Anda lalu coba lagi."}`);
+        }
         return;
       }
 
@@ -2338,27 +2355,38 @@
     }
 
     // Memuat SELURUH rekap dari server per halaman (100 baris), terbaru lebih dulu.
+    // Menggunakan kursor baris (rekapBeforeRow) agar tidak terjadi duplikasi/lompatan saat ada siswa baru mengumpulkan.
     async function ambilSemuaRekapDariServer() {
       const semua = [];
+      let beforeRow = 0;
       let offset = 0;
       let total = Infinity;
-      while (offset < total) {
+      while (true) {
         const nonce = buatIdPengiriman();
+        const reqData = beforeRow > 1
+          ? { nonce, rekapBeforeRow: beforeRow, rekapLimit: 100 }
+          : { nonce, rekapOffset: offset, rekapLimit: 100 };
         const res = await kirimPostDanAmbilHasil({
           type: "admin_data",
           deliveryId: buatIdPengiriman(),
           school: "SD Negeri 37 Kendari",
           sentAt: new Date().toISOString(),
           adminToken: sessionAdminToken,
-          data: { nonce, rekapOffset: offset, rekapLimit: 100 }
+          data: reqData
         }, "adminDataResult", nonce);
         if (!res || res.ok !== true || !Array.isArray(res.rekap)) {
           throw new Error(res && res.error ? res.error : "Respons rekap tidak valid.");
         }
-        total = Number(res.rekapTotal) || 0;
-        if (res.rekap.length === 0) break;
-        semua.push(...res.rekap);
-        offset += res.rekap.length;
+        if (res.rekap.length > 0) semua.push(...res.rekap);
+        if (typeof res.rekapNextBeforeRow === "number") {
+          if (res.rekapNextBeforeRow < 2) break;
+          beforeRow = res.rekapNextBeforeRow;
+        } else {
+          total = Number(res.rekapTotal) || 0;
+          if (res.rekap.length === 0) break;
+          offset += res.rekap.length;
+          if (offset >= total) break;
+        }
       }
       return semua;
     }
