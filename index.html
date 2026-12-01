@@ -555,7 +555,7 @@
           <button id="mulaiUjianBtn" class="btn btn-primary" onclick="mulaiUjian()">Mulai Ujian Sekarang</button>
         </div>
       </div>
-      <div class="version-footer">version 0.8.0</div>
+      <div class="version-footer">version 0.8.3</div>
     </div>
 
     <!-- ==================== HALAMAN PENGERJAAN SOAL ==================== -->
@@ -708,6 +708,7 @@
       violationLogs: [],
       hiddenSince: 0,
       lastHiddenLogIndex: -1,
+      ignoreFullscreenUntil: 0,
       lastViolationTime: 0,
       timerId: null,
       lastResultText: "",
@@ -1135,6 +1136,7 @@
           violationLogs: [],
           hiddenSince: 0,
           lastHiddenLogIndex: -1,
+          ignoreFullscreenUntil: 0,
           lastViolationTime: 0,
           timerId: null,
           lastResultText: "",
@@ -1299,7 +1301,7 @@
         };
 
         const span = document.createElement("span");
-        span.textContent = `${opt.label}. ${opt.teks}`;
+        span.textContent = opt.teks; // huruf A/B/C/D sengaja tidak ditampilkan; tombol radio sudah menandai pilihan
 
         labelEl.appendChild(radio);
         labelEl.appendChild(span);
@@ -2746,7 +2748,13 @@
         if (visibilityCheckTimeout) clearTimeout(visibilityCheckTimeout);
         visibilityCheckTimeout = null;
         if (state.active && !state.submitted) {
+          const pernahTersembunyi = state.hiddenSince > 0;
           selesaikanDurasiTersembunyi(false);
+          // Beri jeda 3 detik setelah kembali dari tab/aplikasi lain agar pelepasan fullscreen
+          // akibat berpindah aplikasi tidak dihitung ganda sebagai pelanggaran kedua.
+          if (pernahTersembunyi) {
+            state.ignoreFullscreenUntil = Date.now() + 3000;
+          }
         }
         if (!state.active) sinkronkanStatusKunciDariPusat();
       }
@@ -2759,9 +2767,13 @@
     function tanganiPerubahanFullscreen() {
       const isFs = Boolean(document.fullscreenElement || document.webkitFullscreenElement);
       const fullscreenSupported = Boolean(document.documentElement.requestFullscreen || document.documentElement.webkitRequestFullscreen);
-      if (fullscreenSupported && !isFs && state.active && !state.submitted && !sedangMengumpulkan) {
-        catatPelanggaran("Keluar dari mode layar penuh (Fullscreen) — ketuk layar/soal untuk masuk kembali.", "Keluar Fullscreen");
-      }
+      if (!fullscreenSupported || isFs || !state.active || state.submitted || sedangMengumpulkan) return;
+      // Abaikan jika halaman sedang tersembunyi atau baru saja kembali dari pindah tab/aplikasi
+      // agar 1 kali keluar aplikasi tidak dihitung ganda sebagai 2 pelanggaran.
+      // state.hiddenSince > 0: perpindahan tab/aplikasi belum selesai diproses (fullscreenchange bisa tiba
+      // sebelum visibilitychange saat kembali), jadi tetap dianggap satu kejadian yang sama.
+      if (document.hidden || state.hiddenSince > 0 || Date.now() < (state.ignoreFullscreenUntil || 0)) return;
+      catatPelanggaran("Keluar dari mode layar penuh (Fullscreen) — ketuk layar/soal untuk masuk kembali.", "Keluar Fullscreen");
     }
 
     document.addEventListener("fullscreenchange", tanganiPerubahanFullscreen);
