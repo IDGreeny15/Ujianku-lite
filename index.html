@@ -543,7 +543,8 @@
             <p style="margin:0; font-size:0.83rem;">
               1. Layar akan otomatis masuk mode layar penuh saat mulai.<br/>
               2. Berpindah tab, keluar layar penuh, atau beralih aplikasi dicatat sebagai pelanggaran.<br/>
-              3. Maksimal <strong>3 pelanggaran</strong>; setelah itu ujian otomatis dikumpulkan.
+              3. Maksimal <strong>3 pelanggaran</strong>; setelah itu ujian otomatis dikumpulkan.<br/>
+              4. Meninggalkan layar ujian (pindah tab atau aplikasi) lebih dari <strong>10 detik</strong> membuat ujian langsung dikumpulkan.
             </p>
           </div>
 
@@ -555,7 +556,7 @@
           <button id="mulaiUjianBtn" class="btn btn-primary" onclick="mulaiUjian()">Mulai Ujian Sekarang</button>
         </div>
       </div>
-      <div class="version-footer">version 0.8.3</div>
+      <div class="version-footer">version 0.8.4</div>
     </div>
 
     <!-- ==================== HALAMAN PENGERJAAN SOAL ==================== -->
@@ -691,6 +692,8 @@
 
     // Harus sama dengan MAX_VIOLATIONS di Apps Script.
     const MAX_VIOLATIONS = 3;
+    // Meninggalkan layar ujian (pindah tab/aplikasi) lebih lama dari ini = ujian langsung dikumpulkan.
+    const MAX_DETIK_KELUAR_LAYAR = 10;
 
     const STORAGE_KEY_PACKAGE_META = "ujianku_package_metadata_v1";
 
@@ -2730,15 +2733,39 @@
       }
     });
 
+    let batasKeluarLayarTimeout = null;
+
+    function kumpulkanKarenaKeluarLayar() {
+      if (!state.active || state.submitted || sedangMengumpulkan) return;
+      // Pastikan kejadian masuk log walau pencatat 0,9 detik belum sempat berjalan
+      // (mis. HP membekukan halaman saat aplikasi berpindah ke latar belakang).
+      if (state.lastHiddenLogIndex < 0) {
+        catatPelanggaran(
+          "Halaman tersembunyi karena berpindah tab atau meninggalkan aplikasi.",
+          "Pindah Tab/Aplikasi",
+          { isHidden: true }
+        );
+      }
+      if (state.submitted) return; // catatPelanggaran sudah mengumpulkan (batas 3 pelanggaran tercapai)
+      selesaikanDurasiTersembunyi(false);
+      selesaikanUjian(`Ujian otomatis dikumpulkan karena meninggalkan layar ujian lebih dari ${MAX_DETIK_KELUAR_LAYAR} detik.`);
+    }
+
     document.addEventListener("visibilitychange", () => {
       if (document.hidden && state.active && !state.submitted && !sedangMengumpulkan) {
         if (!state.hiddenSince) state.hiddenSince = Date.now();
+        // Cadangan bila halaman masih berjalan di latar belakang (komputer/laptop); pada HP yang
+        // membekukan halaman, pengecekan dilakukan saat siswa kembali (lihat di bawah).
+        if (batasKeluarLayarTimeout) clearTimeout(batasKeluarLayarTimeout);
+        batasKeluarLayarTimeout = setTimeout(() => {
+          if (document.hidden && state.active && !state.submitted) kumpulkanKarenaKeluarLayar();
+        }, MAX_DETIK_KELUAR_LAYAR * 1000 + 250);
         if (visibilityCheckTimeout) clearTimeout(visibilityCheckTimeout);
         // Abaikan perpindahan sangat singkat; catat hanya bila halaman tetap tersembunyi.
         visibilityCheckTimeout = setTimeout(() => {
           if (document.hidden && state.active && !state.submitted && !sedangMengumpulkan) {
             catatPelanggaran(
-              "Halaman tetap tersembunyi karena berpindah tab atau meminimalkan browser.",
+              `Halaman tersembunyi karena berpindah tab atau meninggalkan aplikasi. Bila lebih dari ${MAX_DETIK_KELUAR_LAYAR} detik, ujian otomatis dikumpulkan.`,
               "Pindah Tab/Aplikasi",
               { isHidden: true }
             );
@@ -2747,7 +2774,14 @@
       } else {
         if (visibilityCheckTimeout) clearTimeout(visibilityCheckTimeout);
         visibilityCheckTimeout = null;
+        if (batasKeluarLayarTimeout) clearTimeout(batasKeluarLayarTimeout);
+        batasKeluarLayarTimeout = null;
         if (state.active && !state.submitted) {
+          const durasiKeluar = state.hiddenSince > 0 ? (Date.now() - state.hiddenSince) / 1000 : 0;
+          if (durasiKeluar > MAX_DETIK_KELUAR_LAYAR) {
+            kumpulkanKarenaKeluarLayar();
+            return;
+          }
           const pernahTersembunyi = state.hiddenSince > 0;
           selesaikanDurasiTersembunyi(false);
           // Beri jeda 3 detik setelah kembali dari tab/aplikasi lain agar pelepasan fullscreen
