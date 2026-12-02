@@ -556,7 +556,7 @@
           <button id="mulaiUjianBtn" class="btn btn-primary" onclick="mulaiUjian()">Mulai Ujian Sekarang</button>
         </div>
       </div>
-      <div class="version-footer">version 0.8.4</div>
+      <div class="version-footer">version 0.8.6</div>
     </div>
 
     <!-- ==================== HALAMAN PENGERJAAN SOAL ==================== -->
@@ -820,6 +820,21 @@
         } catch (err) {}
       }
       return false;
+    }
+
+    // Layar yang mati otomatis (timeout) membuat halaman "tersembunyi" dan dihitung sebagai meninggalkan ujian.
+    // Wake Lock menjaga layar tetap menyala selama ujian (bila didukung browser). Gagal = diabaikan.
+    let wakeLockSentinel = null;
+    async function aktifkanWakeLock() {
+      try {
+        if (!navigator.wakeLock || !state.active || state.submitted || document.hidden || wakeLockSentinel) return;
+        wakeLockSentinel = await navigator.wakeLock.request("screen");
+        wakeLockSentinel.addEventListener("release", () => { wakeLockSentinel = null; });
+      } catch (e) { wakeLockSentinel = null; }
+    }
+    function lepasWakeLock() {
+      try { if (wakeLockSentinel) wakeLockSentinel.release(); } catch (e) {}
+      wakeLockSentinel = null;
     }
 
     function keluarFullscreen() {
@@ -1109,10 +1124,8 @@
         if (!result || result.ok !== true || !result.token || !Array.isArray(result.questions) || result.questions.length < 1) {
           throw new Error(result && result.error ? result.error : "Server tidak mengirimkan sesi ujian yang valid.");
         }
-        if (isHalamanDikunci() || isPaketDikunci(paket.id)) {
-          // Backend juga memeriksa kunci sebelum sesi dibuat. Ini hanya pemeriksaan cache lokal.
-          throw new Error("Status kunci ujian berubah. Hubungi guru sebelum memulai kembali.");
-        }
+        // Catatan: status kunci sengaja TIDAK diperiksa lagi di sini. Server sudah memeriksanya sebelum
+        // membuat sesi; menolak setelah sesi dibuat akan meninggalkan sesi aktif yang tidak bisa dilanjutkan.
 
         // Selisih jam server-perangkat, agar timer tidak terpengaruh jam HP yang meleset.
         const endAtServer = Number(result.endAt);
@@ -1163,6 +1176,7 @@
         renderSoal();
         renderNavGrid();
         mulaiTimer();
+        aktifkanWakeLock();
         riwayatExtra = 0;
         kunciRiwayatBrowser(2);
         if (!document.fullscreenElement && !document.webkitFullscreenElement) {
@@ -1667,9 +1681,17 @@
     }
 
     function buatIdPengiriman() {
-      const random = (window.crypto && crypto.randomUUID)
-        ? crypto.randomUUID()
-        : `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+      let random;
+      if (window.crypto && crypto.randomUUID) {
+        random = crypto.randomUUID();
+      } else if (window.crypto && crypto.getRandomValues) {
+        // Browser lama tanpa randomUUID: gunakan 128 bit acak kriptografis, bukan Math.random.
+        const bytes = new Uint8Array(16);
+        crypto.getRandomValues(bytes);
+        random = Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
+      } else {
+        random = `${Date.now()}-${Math.random().toString(36).slice(2)}-${Math.random().toString(36).slice(2)}`;
+      }
       return `ujianku-${random}`;
     }
 
@@ -1809,6 +1831,7 @@
       }
       document.body.classList.remove("anti-cheat-active");
       keluarFullscreen();
+      lepasWakeLock();
       document.getElementById("examTopbar").classList.add("hidden");
       document.getElementById("examView").classList.add("hidden");
       document.getElementById("resultView").classList.remove("hidden");
@@ -2817,6 +2840,7 @@
           if (pernahTersembunyi) {
             state.ignoreFullscreenUntil = Date.now() + 3000;
           }
+          aktifkanWakeLock(); // wake lock dilepas otomatis saat halaman tersembunyi; ambil lagi
         }
         if (!state.active) sinkronkanStatusKunciDariPusat();
       }
