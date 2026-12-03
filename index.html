@@ -556,7 +556,7 @@
           <button id="mulaiUjianBtn" class="btn btn-primary" onclick="mulaiUjian()">Mulai Ujian Sekarang</button>
         </div>
       </div>
-      <div class="version-footer">version 0.8.6</div>
+      <div class="version-footer">version 0.8.7</div>
     </div>
 
     <!-- ==================== HALAMAN PENGERJAAN SOAL ==================== -->
@@ -1270,7 +1270,8 @@
       state.lastViolationTime = sekarang;
 
       state.violations += 1;
-      const jam = new Date().toLocaleTimeString("id-ID", { hour12: false });
+      const waktuKejadian = (isHiddenEvent && state.hiddenSince > 0) ? new Date(state.hiddenSince) : new Date();
+      const jam = waktuKejadian.toLocaleTimeString("id-ID", { hour12: false });
       const nomorSoal = state.currentIndex + 1;
       const logIdx = state.violationLogs.push(`[${jam} | Soal ${nomorSoal}] ${label}`) - 1;
       if (isHiddenEvent) {
@@ -1802,8 +1803,8 @@
       try {
         const adminQueueTypes = ["lock_status", "roster_save", "package_sync", "package_merge", "package_upsert"];
         for (const original of awal) {
-          // Jangan menabrak pengiriman yang sedang berjalan dari tombol/alur ujian.
-          if (state.submitting && state.pendingSubmission && original.deliveryId === state.pendingSubmission.deliveryId) continue;
+          // Pengumpulan ujian yang sedang aktif di halaman hasil ditangani lewat cobaKirimUlangUjian() agar nilai tampil di layar.
+          if (state.pendingSubmission && original.deliveryId === state.pendingSubmission.deliveryId) continue;
           const item = { ...original };
           // Item khusus admin hanya dikirim saat sesi admin aktif agar tidak terus ditolak server.
           if (adminQueueTypes.includes(item.type)) {
@@ -1866,7 +1867,11 @@
       if (retryButton) { retryButton.disabled = true; retryButton.textContent = isRetry ? "Mengirim ulang..." : "Mengirim hasil..."; }
       try {
         const result = await kirimPostDanAmbilHasil(packet, "examSubmitResult", nonce);
-        if (!result || result.ok !== true) throw new Error(result && result.error ? result.error : "Server belum mengonfirmasi hasil ujian.");
+        if (!result || result.ok !== true) {
+          const err = new Error(result && result.error ? result.error : "Server belum mengonfirmasi hasil ujian.");
+          err.permanent = Boolean(result && result.permanent === true);
+          throw err;
+        }
         hapusDariAntreanPusat(packet.deliveryId);
         state.pendingSubmission = null;
         state.submitting = false;
@@ -1874,12 +1879,21 @@
       } catch (err) {
         state.submitting = false;
         const notice = document.getElementById("submitPendingNotice");
-        notice.textContent = `Hasil belum terkonfirmasi: ${err && err.message ? err.message : "koneksi bermasalah"}. Data pengumpulan tetap disimpan di antrean perangkat ini.`;
-        notice.classList.remove("hidden");
-        if (retryButton) {
-          retryButton.classList.remove("hidden");
-          retryButton.disabled = false;
-          retryButton.textContent = "Kirim Ulang Hasil Ujian";
+        if (err && err.permanent) {
+          hapusDariAntreanPusat(packet.deliveryId);
+          state.pendingSubmission = null;
+          bersihkanRiwayatUjian();
+          notice.textContent = `Pengumpulan ditolak server: ${err.message}. Hubungi guru atau kembali ke beranda jika sesi Anda telah direset.`;
+          notice.classList.remove("hidden");
+          if (retryButton) retryButton.classList.add("hidden");
+        } else {
+          notice.textContent = `Hasil belum terkonfirmasi: ${err && err.message ? err.message : "koneksi bermasalah"}. Data pengumpulan tetap disimpan di antrean perangkat ini.`;
+          notice.classList.remove("hidden");
+          if (retryButton) {
+            retryButton.classList.remove("hidden");
+            retryButton.disabled = false;
+            retryButton.textContent = "Kirim Ulang Hasil Ujian";
+          }
         }
       }
     }
@@ -2798,7 +2812,7 @@
         );
       }
       if (state.submitted) return; // catatPelanggaran sudah mengumpulkan (batas 3 pelanggaran tercapai)
-      selesaikanDurasiTersembunyi(false);
+      selesaikanDurasiTersembunyi(true);
       selesaikanUjian(`Ujian otomatis dikumpulkan karena meninggalkan layar ujian lebih dari ${MAX_DETIK_KELUAR_LAYAR} detik.`);
     }
 
@@ -2893,7 +2907,12 @@
     // Kirim otomatis antrean yang tertunda (mis. hasil ujian yang belum terkonfirmasi)
     // saat halaman dibuka kembali atau koneksi internet pulih.
     function kirimAntreanOtomatis() {
-      if (state.active || document.hidden || sedangMengirimAntrean) return;
+      if (state.active || document.hidden) return;
+      if (state.pendingSubmission && !state.submitting) {
+        cobaKirimUlangUjian();
+        return;
+      }
+      if (sedangMengirimAntrean) return;
       if (ambilAntreanPusat().length === 0) return;
       kirimAntreanTertunda(true);
     }
